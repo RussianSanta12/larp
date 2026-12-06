@@ -1085,10 +1085,11 @@ impl Refusals {
         r: Refused,
     ) -> Option<(Refused, Option<std::time::Duration>)> {
         let sum = &mut self.sum;
-        sum.budget += r.budget;
-        sum.budget_bytes += r.budget_bytes;
-        sum.room += r.room;
-        sum.room_bytes += r.room_bytes;
+        // Saturating: a garbage estimate must not panic a debug build.
+        sum.budget = sum.budget.saturating_add(r.budget);
+        sum.budget_bytes = sum.budget_bytes.saturating_add(r.budget_bytes);
+        sum.room = sum.room.saturating_add(r.room);
+        sum.room_bytes = sum.room_bytes.saturating_add(r.room_bytes);
         if sum.budget == 0 && sum.room == 0 {
             return None;
         }
@@ -1114,8 +1115,9 @@ fn refusals_line(
         || "since the start".to_owned(),
         |d| format!("in the last {} s", d.as_secs()),
     );
+    let refusals = if r.budget == 1 { "refusal" } else { "refusals" };
     format!(
-        "streamed memory: {} refusals of {:.1} MB in all for the title's budget and {} of {:.1} MB \
+        "streamed memory: {} {refusals} of {:.1} MB in all for the title's budget and {} of {:.1} MB \
          for room in the arena {since} (in use {:.1} MB of a {:.1} MB budget); while refused, the \
          title may show lower-detail or missing streamed models and textures",
         r.budget,
@@ -1337,8 +1339,20 @@ mod tests {
         );
         let first = refusals_line(refused(1, 64 << 10, 0, 0), None, 0, 0);
         assert!(first.contains(
-            "1 refusals of 0.1 MB in all for the title's budget and 0 of 0.0 MB for room in the \
+            "1 refusal of 0.1 MB in all for the title's budget and 0 of 0.0 MB for room in the \
              arena since the start"
         ));
+    }
+
+    #[test]
+    fn refusal_sums_saturate() {
+        let mut r = Refusals::new();
+        let t0 = Instant::now();
+        assert!(r.note(t0, refused(1, 1, 0, 0)).is_some());
+        assert_eq!(r.note(t0, refused(1, u64::MAX, 0, 0)), None);
+        assert_eq!(
+            r.note(t0 + REFUSALS_EVERY, Refused::default()),
+            Some((refused(1, u64::MAX, 0, 0), Some(REFUSALS_EVERY)))
+        );
     }
 }
