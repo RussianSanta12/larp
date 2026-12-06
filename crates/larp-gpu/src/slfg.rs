@@ -70,6 +70,12 @@ macro_rules! once {
     }};
 }
 
+/// Whether a backend value selects Streamline (or its `sl` alias).
+fn is_streamline_backend(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case("streamline") || value.eq_ignore_ascii_case("sl")
+}
+
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
 /// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
@@ -79,8 +85,8 @@ pub fn backend_streamline() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("LARP_FG_BACKEND")
             .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .is_some_and(|v| v == "streamline" || v == "sl");
+            .as_deref()
+            .is_some_and(is_streamline_backend);
         if on {
             tracing::info!("frame generation: Streamline backend asked for (LARP_FG_BACKEND=streamline)");
         }
@@ -98,6 +104,33 @@ static PREFERRED: AtomicBool = AtomicBool::new(false);
 /// device is made; later it changes nothing.
 pub fn prefer() {
     PREFERRED.store(true, Release);
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::is_streamline_backend;
+
+    #[test]
+    fn accepts_streamline_name_and_short_alias() {
+        for value in [
+            "streamline",
+            "STREAMLINE",
+            " Streamline ",
+            "sl",
+            "SL",
+            " Sl ",
+        ] {
+            assert!(is_streamline_backend(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_ngx_as_default_for_other_values() {
+        assert!(!Option::<&str>::None.is_some_and(is_streamline_backend));
+        for value in ["", "ngx", "0", "streamline-extra"] {
+            assert!(!is_streamline_backend(value), "{value:?}");
+        }
+    }
 }
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
