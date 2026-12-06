@@ -574,7 +574,8 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
 
     // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
     // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
-    // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
+    // including comma-separated multi-key binds (e.g. `A = Shift, Enter`). When both are
+    // set, the larp name wins, as in F10 -> Controls (`format_binding`).
     let mut buttons: Vec<(u8, u32)> = Vec::new();
     let mut push_bind = |names: &[&str], default: u8, bit: u32| {
         for vk in key_for(names, default) {
@@ -585,21 +586,21 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["pause"], b'P', MENU);
     push_bind(&["view", "back", "select"], b'V', VIEW);
     push_bind(&["map"], b'M', MENU);
-    push_bind(&["a", "sprint"], 0x10, A);
+    push_bind(&["sprint", "a"], 0x10, A);
     push_bind(&["confirm"], 0x0D, A);
-    push_bind(&["x", "jump", "melee"], 0x20, X);
-    push_bind(&["b", "reload"], b'R', B);
+    push_bind(&["jump", "x", "melee"], 0x20, X);
+    push_bind(&["reload", "b"], b'R', B);
     push_bind(&["cancel"], 0x08, B);
-    push_bind(&["y", "enter_vehicle"], b'F', Y);
+    push_bind(&["enter_vehicle", "y"], b'F', Y);
     push_bind(&["interact"], b'E', RIGHT);
-    push_bind(&["lb", "weapon_wheel"], 0x09, LEFT_SHOULDER);
-    push_bind(&["rb", "cover"], b'Q', RIGHT_SHOULDER);
-    push_bind(&["ls", "crouch"], 0x11, LEFT_STICK);
-    push_bind(&["rs", "look_behind"], b'C', RIGHT_STICK);
-    push_bind(&["dpadup", "dpad_up"], 0x26, UP);
-    push_bind(&["dpaddown", "dpad_down"], 0x28, DOWN);
-    push_bind(&["dpadleft", "dpad_left"], 0x25, LEFT);
-    push_bind(&["dpadright", "dpad_right"], 0x27, RIGHT);
+    push_bind(&["weapon_wheel", "lb"], 0x09, LEFT_SHOULDER);
+    push_bind(&["cover", "rb"], b'Q', RIGHT_SHOULDER);
+    push_bind(&["crouch", "ls"], 0x11, LEFT_STICK);
+    push_bind(&["look_behind", "rs"], b'C', RIGHT_STICK);
+    push_bind(&["dpad_up", "dpadup"], 0x26, UP);
+    push_bind(&["dpad_down", "dpaddown"], 0x28, DOWN);
+    push_bind(&["dpad_left", "dpadleft"], 0x25, LEFT);
+    push_bind(&["dpad_right", "dpadright"], 0x27, RIGHT);
     buttons.push((b'1', UP));
     buttons.push((b'2', DOWN));
     buttons.push((b'3', LEFT));
@@ -625,14 +626,14 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     Bindings {
         buttons,
         focus_vks: key_for(&["focus"], 0x14),
-        left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
-        right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
-        move_up: single_key(&["moveup", "move_up"], b'W'),
-        move_down: single_key(&["movedown", "move_down"], b'S'),
-        move_left: single_key(&["moveleft", "move_left"], b'A'),
-        move_right: single_key(&["moveright", "move_right"], b'D'),
+        left_trigger_vk: single_key(&["aim_key", "lt"], b'Z'),
+        right_trigger_vk: single_key(&["shoot_key", "rt"], b'X'),
+        move_up: single_key(&["move_up", "moveup"], b'W'),
+        move_down: single_key(&["move_down", "movedown"], b'S'),
+        move_left: single_key(&["move_left", "moveleft"], b'A'),
+        move_right: single_key(&["move_right", "moveright"], b'D'),
         handbrake_vk: single_key(&["handbrake"], 0x20),
-        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0x12),
+        right_stick_mouse_vk: single_key(&["right_stick_mouse", "rightstickmouse"], 0x12),
     }
 }
 
@@ -1906,6 +1907,39 @@ mod tests {
         assert!(!b.buttons.iter().any(|&(_, bit)| bit == X));
         assert!(!b.buttons.iter().any(|&(vk, bit)| bit == A && vk == 0x10));
         assert_eq!(b.right_trigger_vk, 0);
+    }
+
+    #[test]
+    fn canonical_name_wins_over_legacy_alias() {
+        // Issue #371: with both `sprint` and the legacy Darner `a` in
+        // controls.ini, F10 -> Controls shows `sprint` but the game used `a`.
+        let b = build_bindings(&parse_ini_text("a = CTRL\nsprint = SHIFT\n"));
+        let a_keys: Vec<u8> = b.buttons.iter().filter(|e| e.1 == A).map(|e| e.0).collect();
+        assert_eq!(a_keys, vec![0x10, 0x0D]);
+
+        let ini = "lt = Q\naim_key = Z\nrt = E\nshoot_key = X\n";
+        let b = build_bindings(&parse_ini_text(ini));
+        assert_eq!(b.left_trigger_vk, b'Z');
+        assert_eq!(b.right_trigger_vk, b'X');
+    }
+
+    #[test]
+    fn every_control_reads_its_name_before_its_aliases() {
+        // The game must use the entry F10 -> Controls shows
+        // (`format_binding`: the control's name first, then its aliases).
+        for meta in CONTROLS {
+            for alias in meta.aliases {
+                let ini = format!("{alias} = 0x89\n{} = 0x88\n", meta.key);
+                let b = build_bindings(&parse_ini_text(&ini));
+                let mut vks: Vec<u8> = b.buttons.iter().map(|e| e.0).collect();
+                vks.extend(&b.focus_vks);
+                vks.extend([b.left_trigger_vk, b.right_trigger_vk, b.handbrake_vk]);
+                vks.extend([b.move_up, b.move_down, b.move_left, b.move_right]);
+                vks.push(b.right_stick_mouse_vk);
+                assert!(vks.contains(&0x88), "{}: own entry unused", meta.key);
+                assert!(!vks.contains(&0x89), "{}: `{alias}` wins", meta.key);
+            }
+        }
     }
 
     #[test]
