@@ -21,6 +21,13 @@ Use the global `--lang <TAG>` option to choose the display language for a comman
 
 The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` variables in `Larp\bin\launch.ps1`. To override a variable through those launchers, add it **after the cleanup block** in that script. When invoking `larp.exe run` directly, shell variables are inherited.
 
+### Paths & Storage
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `LARP_GAME_DIR` | `<folder>` | unset | Folder containing `game_scarlett_master.exe`; used by commands that default to the game directory. |
+| `LARP_CACHE_DIR` | `<folder>` | Windows: sibling `<game-dir-name>.larp-cache` when writable; otherwise `%LOCALAPPDATA%\larp\cache`. Other platforms: XDG/home cache. | Root for derived shader and pipeline caches. An explicit value always wins. Launchers should leave this unset by default rather than pinning it beside the runtime. On Windows, the default is beside the configured game folder on the same volume; if it cannot be created, Larp logs a warning and falls back to the per-user cache. Existing cache files are not moved automatically. |
+| `LARP_DATA_DIR` | `<folder>` | `%LOCALAPPDATA%\larp\data` (or XDG/home data) | Persistent title data and saves, kept separate from the disposable shader/pipeline cache. |
+
 ### Input, Mouse & DualSense
 | Variable | Values | Default | Description |
 |---|---|---|---|
