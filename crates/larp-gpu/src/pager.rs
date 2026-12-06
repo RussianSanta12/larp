@@ -88,7 +88,7 @@
 //! loudly ([`breach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 /// The pager's page and a small page's slot.
@@ -187,6 +187,22 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     (process_budget.min(physical) / 3) & !0xFFFF
 }
 
+/// Where the title's pool budget came from: [`BUDGET_TITLES`] until
+/// [`lower_budget`] lowers it.
+static BUDGET_FROM: AtomicU8 = AtomicU8::new(BUDGET_TITLES);
+const BUDGET_TITLES: u8 = 0;
+const BUDGET_ASKED: u8 = 1;
+const BUDGET_AUTO: u8 = 2;
+
+/// [`BUDGET_FROM`] in words, for the refusal line.
+fn budget_from(from: u8) -> &'static str {
+    match from {
+        BUDGET_ASKED => "asked for at launch",
+        BUDGET_AUTO => "automatic for this card's memory",
+        _ => "the title's own",
+    }
+}
+
 /// The budget the launch asked for (`larp run --stream-budget`) takes
 /// the place of the title's, with the category budgets lowered in its
 /// ratio. Where the launch asked for none and the adapter's dedicated
@@ -212,6 +228,7 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
 /// the title's leaves the title's.
 fn lower_budget() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
+    let from = if asked != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
     let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
@@ -245,6 +262,7 @@ fn lower_budget() {
     }
     // SAFETY: the title's pool budget, as above.
     unsafe { (t.budget as *mut u64).write_volatile(asked) };
+    BUDGET_FROM.store(from, Relaxed);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
@@ -1114,12 +1132,14 @@ fn must_note(r: Refused, held: bool) -> bool {
 }
 
 /// The INFO line of the refusals `r` said `since` the last (`None`: since
-/// the start), with the title's pool's use and budget in bytes.
+/// the start), with the title's pool's use and budget in bytes and where
+/// the budget came from ([`budget_from`]).
 fn refusals_line(
     r: Refused,
     since: Option<std::time::Duration>,
     used: u64,
     budget: u64,
+    from: &str,
 ) -> String {
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let since = since.map_or_else(
@@ -1129,8 +1149,8 @@ fn refusals_line(
     let refusals = if r.budget == 1 { "refusal" } else { "refusals" };
     format!(
         "streamed memory: {} {refusals} of {:.1} MB in all for the title's budget and {} of {:.1} MB \
-         for room in the arena {since} (in use {:.1} MB of a {:.1} MB budget); while refused, the \
-         title may show lower-detail or missing streamed models and textures",
+         for room in the arena {since} (in use {:.1} MB of a {:.1} MB budget, {from}); while \
+         refused, the title may show lower-detail or missing streamed models and textures",
         r.budget,
         mb(r.budget_bytes),
         r.room,
@@ -1183,7 +1203,8 @@ pub(crate) fn line(frames: f64) {
     };
     if let Some((r, since)) = said {
         let (used, budget) = title_use();
-        tracing::info!("{}", refusals_line(r, since, used, budget));
+        let from = budget_from(BUDGET_FROM.load(Relaxed));
+        tracing::info!("{}", refusals_line(r, since, used, budget, from));
     }
     // The registry walk and allocator lock below are only for the debug
     // line. Do not stop a title present or streaming worker for a hidden line.
@@ -1349,18 +1370,27 @@ mod tests {
             Some(REFUSALS_EVERY),
             1998 << 20,
             2000 << 20,
+            budget_from(BUDGET_AUTO),
         );
         assert_eq!(
             line,
             "streamed memory: 12 refusals of 48.0 MB in all for the title's budget and 3 of 1.2 MB \
-             for room in the arena in the last 60 s (in use 1998.0 MB of a 2000.0 MB budget); \
-             while refused, the title may show lower-detail or missing streamed models and textures"
+             for room in the arena in the last 60 s (in use 1998.0 MB of a 2000.0 MB budget, \
+             automatic for this card's memory); while refused, the title may show lower-detail or \
+             missing streamed models and textures"
         );
-        let first = refusals_line(refused(1, 64 << 10, 0, 0), None, 0, 0);
+        let first = refusals_line(
+            refused(1, 64 << 10, 0, 0),
+            None,
+            0,
+            0,
+            budget_from(BUDGET_TITLES),
+        );
         assert!(first.contains(
             "1 refusal of 0.1 MB in all for the title's budget and 0 of 0.0 MB for room in the \
-             arena since the start"
+             arena since the start (in use 0.0 MB of a 0.0 MB budget, the title's own)"
         ));
+        assert_eq!(budget_from(BUDGET_ASKED), "asked for at launch");
     }
 
     #[test]
