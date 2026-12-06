@@ -88,7 +88,7 @@
 //! loudly ([`breach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 /// The pager's page and a small page's slot.
@@ -1100,6 +1100,17 @@ impl Refusals {
         self.said = Some(now);
         Some((std::mem::take(&mut self.sum), since))
     }
+
+    /// Whether refusals are summed but not said yet.
+    fn held(&self) -> bool {
+        self.sum != Refused::default()
+    }
+}
+
+/// Whether a report must take [`REFUSALS`]' lock: it has refusals (or their
+/// bytes) to add, or some are held for a later line.
+fn must_note(r: Refused, held: bool) -> bool {
+    held || r != Refused::default()
 }
 
 /// The INFO line of the refusals `r` said `since` the last (`None`: since
@@ -1130,6 +1141,9 @@ fn refusals_line(
 }
 
 static REFUSALS: Mutex<Refusals> = Mutex::new(Refusals::new());
+/// [`Refusals::held`] as of the last report, so a report with nothing
+/// refused and nothing held skips the lock.
+static REFUSALS_HELD: AtomicBool = AtomicBool::new(false);
 
 /// The title's streamed pool's use and budget, in bytes.
 fn title_use() -> (u64, u64) {
@@ -1153,15 +1167,20 @@ pub(crate) fn line(frames: f64) {
     let n: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
     let c: [f64; COUNTS] = n.map(|n| n as f64 / frames);
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
-    let said = REFUSALS.lock().unwrap_or_else(|e| e.into_inner()).note(
-        std::time::Instant::now(),
-        Refused {
-            budget: n[REFUSED_BUDGET],
-            budget_bytes: n[REFUSED_BUDGET_BYTES],
-            room: n[REFUSED_ROOM],
-            room_bytes: n[REFUSED_ROOM_BYTES],
-        },
-    );
+    let refused = Refused {
+        budget: n[REFUSED_BUDGET],
+        budget_bytes: n[REFUSED_BUDGET_BYTES],
+        room: n[REFUSED_ROOM],
+        room_bytes: n[REFUSED_ROOM_BYTES],
+    };
+    let said = if must_note(refused, REFUSALS_HELD.load(Relaxed)) {
+        let mut r = REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
+        let said = r.note(std::time::Instant::now(), refused);
+        REFUSALS_HELD.store(r.held(), Relaxed);
+        said
+    } else {
+        None
+    };
     if let Some((r, since)) = said {
         let (used, budget) = title_use();
         tracing::info!("{}", refusals_line(r, since, used, budget));
@@ -1342,6 +1361,24 @@ mod tests {
             "1 refusal of 0.1 MB in all for the title's budget and 0 of 0.0 MB for room in the \
              arena since the start"
         ));
+    }
+
+    #[test]
+    fn the_lock_is_taken_only_with_refusals_new_or_held() {
+        assert!(!must_note(Refused::default(), false));
+        assert!(must_note(Refused::default(), true));
+        assert!(must_note(refused(0, 0, 1, 0), false));
+        // Bytes swapped in the report after their count still go in.
+        assert!(must_note(refused(0, 64 << 10, 0, 0), false));
+        let mut r = Refusals::new();
+        let t0 = Instant::now();
+        assert!(!r.held());
+        assert!(r.note(t0, refused(1, 1, 0, 0)).is_some());
+        assert!(!r.held());
+        assert_eq!(r.note(t0, refused(0, 0, 1, 1)), None);
+        assert!(r.held());
+        assert!(r.note(t0 + REFUSALS_EVERY, Refused::default()).is_some());
+        assert!(!r.held());
     }
 
     #[test]
