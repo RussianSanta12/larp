@@ -84,3 +84,8 @@ Two possibilities:
 
 ### 9. Can I disable lens flares or the vignette effect?
 There is currently no confirmed setting that disables the title's vignette or lens-flare effects. The settings menu exposes an **Untested** option named **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`); its description says it divides the flare resolution by a power of two. This is a resolution control, not an on/off switch, and the project marks it untested, so it is not a verified fix for HDR or frame-generation artifacts. If you experiment with it, change only this value at a time and restore the original value if the image gets worse. For a useful bug report, include the Larp build, GPU/driver, HDR state, frame-generation mode, and a comparison with HDR or frame generation disabled.
+
+---
+
+### 10. Why does one key trigger two actions (for example, Space both jumps and confirms)?
+`controls.ini` bindings are independent, not context-sensitive overrides. If the same physical key is assigned to multiple actions, every matching Xbox button is sent while that key is held. For example, `jump = SPACE` sends **X**, while `confirm = SPACE` sends **A**; together, Space sends **A + X**. Give actions that should remain separate different keys (for example, keep `jump = SPACE` and set `confirm = ENTER`). See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
