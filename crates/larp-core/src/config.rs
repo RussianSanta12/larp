@@ -271,7 +271,15 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).is_ok()
         };
-        refused && probe_writable(dir).is_err()
+        // Checked without `probe_writable`, so a no-op probe cannot skip the test.
+        let fixture = dir.join("fixture-write-check");
+        match std::fs::File::create_new(&fixture) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&fixture);
+                false
+            }
+            Err(error) => refused && error.kind() == std::io::ErrorKind::PermissionDenied,
+        }
     }
 
     fn allow_writes(dir: &Path) {
