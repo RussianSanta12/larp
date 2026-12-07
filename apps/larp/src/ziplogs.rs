@@ -173,7 +173,10 @@ fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'
 }
 
 fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
-    for (dir, prefix) in [(root.join("logs"), "logs"), (bin_dir.join("logs"), "bin/logs")] {
+    for (dir, prefix) in [
+        (root.join("logs"), "logs"),
+        (bin_dir.join("logs"), "bin/logs"),
+    ] {
         if let Ok(rd) = fs::read_dir(&dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
@@ -277,10 +280,13 @@ mod encoding_tests {
         let mut entries = Vec::new();
         super::add_logs(&mut entries, &root, &bin);
         std::fs::remove_dir_all(root).unwrap();
-        assert_eq!(entries, [
-            ("logs/play.log".into(), b"root".to_vec()),
-            ("bin/logs/play.log".into(), b"bin".to_vec()),
-        ]);
+        assert_eq!(
+            entries,
+            [
+                ("logs/play.log".into(), b"root".to_vec()),
+                ("bin/logs/play.log".into(), b"bin".to_vec()),
+            ]
+        );
     }
 
     /// A play.log written as UTF-16 LE (with its byte order mark) goes into
