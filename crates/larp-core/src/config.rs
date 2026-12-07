@@ -58,39 +58,43 @@ impl Config {
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
-    subdir_with_fallback(root, None, sub)
+    let dir = root.join(sub);
+    ensure_outside_repo(&dir)?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
 }
 
-/// Creates a cache subdirectory, falling back only when the preferred root cannot be created.
+/// Creates a cache subdirectory, falling back when the preferred root is
+/// inside the source tree, cannot be created, or cannot be written to.
 fn subdir_with_fallback(root: &Path, fallback: Option<&Path>, sub: &str) -> Result<PathBuf> {
-    let dir = root.join(sub);
-    if let Err(error) = ensure_outside_repo(&dir) {
-        let Some(fallback) = fallback else {
-            return Err(error.into());
-        };
-        tracing::warn!(
-            cache_dir = %root.display(),
-            fallback = %fallback.display(),
-            %error,
-            "game-volume cache is unavailable; using the per-user cache"
-        );
-        return subdir(fallback, sub);
-    }
-    match std::fs::create_dir_all(&dir) {
-        Ok(()) => Ok(dir),
-        Err(error) => {
-            let Some(fallback) = fallback else {
-                return Err(error).with_context(|| format!("creating {}", dir.display()));
-            };
-            tracing::warn!(
-                cache_dir = %root.display(),
-                fallback = %fallback.display(),
-                %error,
-                "game-volume cache is unavailable; using the per-user cache"
-            );
-            subdir(fallback, sub)
-        }
-    }
+    let Some(fallback) = fallback else {
+        return subdir(root, sub);
+    };
+    let error = match subdir(root, sub).and_then(|dir| probe_writable(&dir).map(|()| dir)) {
+        Ok(dir) => return Ok(dir),
+        Err(error) => error,
+    };
+    tracing::warn!(
+        cache_dir = %root.display(),
+        fallback = %fallback.display(),
+        error = %format!("{error:#}"),
+        "game-volume cache is unavailable; using the per-user cache"
+    );
+    subdir(fallback, sub)
+}
+
+/// Creates and removes a file in `dir`: `create_dir_all` also succeeds for an
+/// existing folder the user cannot write to.
+fn probe_writable(dir: &Path) -> Result<()> {
+    let probe = dir.join(format!(".larp-write-probe-{}", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&probe)
+        .with_context(|| format!("writing to {}", dir.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 /// What asked for a pipelines folder other than `<cache>/pipelines`.
@@ -250,6 +254,70 @@ mod tests {
             .expect("the per-user fallback");
         assert_eq!(cache, fallback.join("pipelines"));
         assert!(cache.is_dir());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Makes `dir` refuse new files; false when the platform or user (root,
+    /// say) still lets us write there.
+    fn refuse_writes(dir: &Path) -> bool {
+        #[cfg(windows)]
+        let refused = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/deny", "*S-1-1-0:(WD,AD)"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let refused = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).is_ok()
+        };
+        refused && probe_writable(dir).is_err()
+    }
+
+    fn allow_writes(dir: &Path) {
+        #[cfg(windows)]
+        let _ = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn an_existing_read_only_game_volume_cache_falls_back() {
+        let root = scratch("game-volume-read-only");
+        let blocked = root.join("Game.larp-cache");
+        let existing = blocked.join("pipelines");
+        std::fs::create_dir_all(&existing).expect("the existing cache folder");
+        let fallback = root.join("user-cache");
+        if !refuse_writes(&existing) {
+            allow_writes(&existing);
+            let _ = std::fs::remove_dir_all(root);
+            eprintln!("skipped: could not make a folder read-only here");
+            return;
+        }
+        let cache = subdir_with_fallback(&blocked, Some(&fallback), "pipelines");
+        allow_writes(&existing);
+        let cache = cache.expect("the per-user fallback");
+        assert_eq!(cache, fallback.join("pipelines"));
+        assert!(cache.is_dir());
+        assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0, "no probe left behind");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_writable_game_volume_cache_is_kept_without_leaving_the_probe() {
+        let root = scratch("game-volume-writable");
+        let preferred = root.join("Game.larp-cache");
+        let fallback = root.join("user-cache");
+        let cache = subdir_with_fallback(&preferred, Some(&fallback), "pipelines").expect("the game-volume cache");
+        assert_eq!(cache, preferred.join("pipelines"));
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "no probe left behind");
+        assert!(!fallback.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
