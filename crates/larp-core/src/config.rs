@@ -84,17 +84,30 @@ fn subdir_with_fallback(root: &Path, fallback: Option<&Path>, sub: &str) -> Resu
 }
 
 /// Creates and removes a file in `dir`: `create_dir_all` also succeeds for an
-/// existing folder the user cannot write to.
+/// existing folder the user cannot write to. The file is a new one of a name
+/// of its own (`create_new`), so a file or link already there is never opened,
+/// truncated or removed.
 fn probe_writable(dir: &Path) -> Result<()> {
-    let probe = dir.join(format!(".larp-write-probe-{}", std::process::id()));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&probe)
-        .with_context(|| format!("writing to {}", dir.display()))?;
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    for _ in 0..8 {
+        let name = format!(".larp-write-probe-{}-{stamp:x}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed));
+        let probe = dir.join(name);
+        match std::fs::File::create_new(&probe) {
+            Ok(file) => {
+                drop(file);
+                if let Err(error) = std::fs::remove_file(&probe) {
+                    tracing::warn!(probe = %probe.display(), %error, "the cache folder's write probe was not removed");
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+            Err(error) => return Err(error).with_context(|| format!("writing to {}", dir.display())),
+        }
+    }
+    Err(taken).with_context(|| format!("writing to {}: every probe name taken", dir.display()))
 }
 
 /// What asked for a pipelines folder other than `<cache>/pipelines`.
@@ -326,6 +339,27 @@ mod tests {
         assert_eq!(cache, preferred.join("pipelines"));
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "no probe left behind");
         assert!(!fallback.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_write_probe_leaves_an_existing_file_or_hardlink_alone() {
+        let root = scratch("probe-existing");
+        let dir = root.join("pipelines");
+        std::fs::create_dir_all(&dir).expect("the cache folder");
+        let outside = root.join("elsewhere.bin");
+        std::fs::write(&outside, b"kept").expect("a file outside the cache");
+        // The name the probe once took, as a hardlink to the file outside,
+        // and a plain file beside it.
+        let old_name = dir.join(format!(".larp-write-probe-{}", std::process::id()));
+        std::fs::hard_link(&outside, &old_name).expect("a hardlink in the cache");
+        let plain = dir.join(".larp-write-probe");
+        std::fs::write(&plain, b"also kept").expect("a plain file in the cache");
+        probe_writable(&dir).expect("a writable folder");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&old_name).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&plain).unwrap(), b"also kept");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no probe left behind");
         let _ = std::fs::remove_dir_all(root);
     }
 
