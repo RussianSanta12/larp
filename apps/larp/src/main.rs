@@ -314,10 +314,16 @@ mod tests {
     fn nv_profile_remove_rejects_install_and_executable_arguments() {
         for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
             let parsed = Cli::try_parse_from(["larp", "nv-profile", "--remove", args[0], args[1]]);
-            assert_eq!(parsed.err().unwrap().kind(), clap::error::ErrorKind::ArgumentConflict);
+            assert_eq!(
+                parsed.err().unwrap().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
         }
         assert!(Cli::try_parse_from(["larp", "nv-profile", "--remove"]).is_ok());
-        assert!(Cli::try_parse_from(["larp", "nv-profile", "--mb", "1024", "--exe", "other.exe"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["larp", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
+                .is_ok()
+        );
     }
 }
 
