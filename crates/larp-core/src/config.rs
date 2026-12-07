@@ -29,10 +29,21 @@ impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
         let env_path = |k: &str| std::env::var_os(k).and_then(|v| env_path_value(&v));
-        let game_dir = env_path("LARP_GAME_DIR");
-        let (cache_dir, cache_fallback) = resolve_cache_dir(env_path("LARP_CACHE_DIR"), game_dir.as_deref())?;
-        tracing::info!(cache_dir = %cache_dir.display(), "cache directory resolved");
-        let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
+        let cfg = Self::from_values(env_path("LARP_GAME_DIR"), env_path("LARP_CACHE_DIR"), env_path("LARP_DATA_DIR"))?;
+        tracing::info!(cache_dir = %cfg.cache_dir.display(), "cache directory resolved");
+        Ok(cfg)
+    }
+
+    /// The configuration from the environment's values (`load`), each root
+    /// made absolute here, once: a relative value would otherwise be resolved
+    /// again by every file call against the working directory of the moment,
+    /// which the title can change.
+    fn from_values(game_dir: Option<PathBuf>, cache_dir: Option<PathBuf>, data_dir: Option<PathBuf>) -> Result<Self> {
+        let game_dir = game_dir.as_deref().map(absolute_root).transpose()?;
+        let (cache_dir, cache_fallback) = resolve_cache_dir(cache_dir, game_dir.as_deref())?;
+        let cache_dir = absolute_root(&cache_dir)?;
+        let cache_fallback = cache_fallback.as_deref().map(absolute_root).transpose()?;
+        let data_dir = absolute_root(&data_dir.map_or_else(|| default_dir("data"), Ok)?)?;
         Ok(Config { game_dir, cache_dir, cache_fallback, data_dir })
     }
 
@@ -46,6 +57,10 @@ impl Config {
     pub fn data_subdir(&self, sub: &str) -> Result<PathBuf> {
         subdir(&self.data_dir, sub)
     }
+}
+
+fn absolute_root(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
@@ -378,6 +393,26 @@ mod tests {
         let cache = cfg.cache_subdir("pipelines").expect("the fallback recorded at load");
         assert_eq!(cache, fallback.join("pipelines"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Relative roots are made absolute at load, against the working
+    /// directory then, so a later change of it does not move them.
+    #[test]
+    fn relative_roots_are_made_absolute_at_load() {
+        let cwd = std::env::current_dir().expect("the working directory");
+        let cfg = Config::from_values(
+            Some(PathBuf::from(r"relative\game")),
+            Some(PathBuf::from(r"relative\cache")),
+            Some(PathBuf::from(r"relative\data")),
+        )
+        .expect("the configuration");
+        assert_eq!(cfg.game_dir, Some(cwd.join(r"relative\game")));
+        assert_eq!(cfg.cache_dir, cwd.join(r"relative\cache"));
+        assert_eq!(cfg.cache_fallback, None);
+        assert_eq!(cfg.data_dir, cwd.join(r"relative\data"));
+        let defaults = Config::from_values(None, None, None).expect("the defaults");
+        assert!(defaults.cache_dir.is_absolute() && defaults.data_dir.is_absolute());
+        assert!(defaults.cache_fallback.is_none_or(|p| p.is_absolute()));
     }
 
     #[test]
