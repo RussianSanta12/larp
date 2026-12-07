@@ -15,6 +15,10 @@ pub struct Config {
     /// Root for all derived data (`LARP_CACHE_DIR`). Always outside the
     /// repository.
     pub cache_dir: PathBuf,
+    /// The per-user cache root to use instead when `cache_dir` is the
+    /// game-volume default and cannot be written. Decided at load: `None`
+    /// when `LARP_CACHE_DIR` chose the cache, or off Windows.
+    pub cache_fallback: Option<PathBuf>,
     /// What titles write and must keep, persistent local storage
     /// (`LARP_DATA_DIR`). Never inside the cache, which may be deleted at
     /// any time.
@@ -26,29 +30,16 @@ impl Config {
     pub fn load() -> Result<Self> {
         let env_path = |k: &str| std::env::var_os(k).and_then(|v| env_path_value(&v));
         let game_dir = env_path("LARP_GAME_DIR");
-        let cache_dir = resolve_cache_dir(env_path("LARP_CACHE_DIR"), game_dir.as_deref())?;
+        let (cache_dir, cache_fallback) = resolve_cache_dir(env_path("LARP_CACHE_DIR"), game_dir.as_deref())?;
         tracing::info!(cache_dir = %cache_dir.display(), "cache directory resolved");
         let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir, cache_dir, data_dir })
+        Ok(Config { game_dir, cache_dir, cache_fallback, data_dir })
     }
 
     /// Returns `<cache>/<sub>`, creating it on first use, after checking that it is outside the source tree.
+    /// Uses only what `load` recorded; the environment is not read again.
     pub fn cache_subdir(&self, sub: &str) -> Result<PathBuf> {
-        #[cfg(windows)]
-        let explicit_cache =
-            std::env::var_os("LARP_CACHE_DIR").is_some_and(|value| !value.is_empty());
-        #[cfg(windows)]
-        let fallback = (!explicit_cache)
-            .then(|| self.game_dir.as_deref().and_then(game_cache_dir))
-            .flatten()
-            .filter(|candidate| candidate == &self.cache_dir)
-            .map(|_| default_dir("cache"))
-            .transpose()?;
-
-        #[cfg(not(windows))]
-        let fallback: Option<PathBuf> = None;
-
-        subdir_with_fallback(&self.cache_dir, fallback.as_deref(), sub)
+        subdir_with_fallback(&self.cache_dir, self.cache_fallback.as_deref(), sub)
     }
 
     /// Returns `<data>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -158,17 +149,20 @@ pub fn cache_dir_at(dir: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn resolve_cache_dir(explicit: Option<PathBuf>, game_dir: Option<&Path>) -> Result<PathBuf> {
+/// The cache root and, when it is the game-volume default, the per-user root
+/// to fall back to.
+fn resolve_cache_dir(explicit: Option<PathBuf>, game_dir: Option<&Path>) -> Result<(PathBuf, Option<PathBuf>)> {
     match explicit {
-        Some(path) => Ok(path),
+        Some(path) => Ok((path, None)),
         None => default_cache_dir(game_dir),
     }
 }
 
 /// The default derived-data root. On Windows, prefer a sibling of the configured
 /// game directory when it is outside the source tree. Directory creation is deferred
-/// until the first cache subdirectory is opened; write failures fall back per-user.
-fn default_cache_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
+/// until the first cache subdirectory is opened; write failures then fall back to
+/// the per-user root returned beside it.
+fn default_cache_dir(game_dir: Option<&Path>) -> Result<(PathBuf, Option<PathBuf>)> {
     #[cfg(not(windows))]
     let _ = game_dir;
 
@@ -177,7 +171,7 @@ fn default_cache_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
         && let Some(candidate) = game_cache_dir(game_dir)
     {
         match ensure_outside_repo(&candidate) {
-            Ok(()) => return Ok(candidate),
+            Ok(()) => return Ok((candidate, Some(default_dir("cache")?))),
             Err(error) => tracing::warn!(
                 game_dir = %game_dir.display(),
                 cache_dir = %candidate.display(),
@@ -187,7 +181,7 @@ fn default_cache_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
         }
     }
 
-    default_dir("cache")
+    Ok((default_dir("cache")?, None))
 }
 
 /// A cache sibling named after the game directory, outside the game files.
@@ -220,7 +214,7 @@ mod tests {
     #[test]
     fn an_explicit_cache_directory_wins_over_the_game_volume_default() {
         let explicit = PathBuf::from(r"E:\LarpCache");
-        assert_eq!(resolve_cache_dir(Some(explicit.clone()), None).unwrap(), explicit);
+        assert_eq!(resolve_cache_dir(Some(explicit.clone()), None).unwrap(), (explicit, None));
     }
 
     #[cfg(windows)]
@@ -232,8 +226,9 @@ mod tests {
         let expected = std::fs::canonicalize(&game)
             .unwrap()
             .with_file_name("Game.larp-cache");
-        let cache = default_cache_dir(Some(&game)).expect("the game-volume cache path");
+        let (cache, fallback) = default_cache_dir(Some(&game)).expect("the game-volume cache path");
         assert_eq!(cache, expected);
+        assert_eq!(fallback, Some(default_dir("cache").unwrap()));
         assert!(
             !cache.exists(),
             "loading configuration must not create the cache"
@@ -250,8 +245,9 @@ mod tests {
         let game = root.join("Game");
         std::fs::create_dir_all(&game).expect("the game folder");
         let blocked = game.with_file_name("Game.larp-cache");
-        let cache = default_cache_dir(Some(&game)).expect("the per-user fallback");
+        let (cache, fallback) = default_cache_dir(Some(&game)).expect("the per-user fallback");
         assert_eq!(cache, default_dir("cache").unwrap());
+        assert_eq!(fallback, None);
         assert!(!blocked.exists(), "loading configuration must not create the cache");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -360,6 +356,27 @@ mod tests {
         assert_eq!(std::fs::read(&old_name).unwrap(), b"kept");
         assert_eq!(std::fs::read(&plain).unwrap(), b"also kept");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no probe left behind");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_cache_fallback_recorded_at_load_holds_after_the_game_folder_moves() {
+        let root = scratch("fallback-recorded");
+        let game = root.join("Game");
+        std::fs::create_dir_all(&game).expect("the game folder");
+        let blocked = root.join("Game.larp-cache");
+        std::fs::write(&blocked, b"not a directory").expect("the blocking file");
+        let fallback = root.join("user-cache");
+        let cfg = Config {
+            game_dir: Some(game.clone()),
+            cache_dir: blocked,
+            cache_fallback: Some(fallback.clone()),
+            data_dir: root.join("data"),
+        };
+        // Nothing about the game folder is looked up again when the cache opens.
+        std::fs::remove_dir_all(&game).expect("the game folder removed");
+        let cache = cfg.cache_subdir("pipelines").expect("the fallback recorded at load");
+        assert_eq!(cache, fallback.join("pipelines"));
         let _ = std::fs::remove_dir_all(root);
     }
 
