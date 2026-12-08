@@ -11,6 +11,13 @@ use std::process::Command;
 const LAUNCHER: &str = include_str!("../../../docs/launchers/2b-Optional-Defender-Exclusion-RunAsAdmin.bat");
 
 #[test]
+fn the_cache_path_comes_from_config_get() {
+    let line = LAUNCHER.lines().find(|l| l.starts_with("for /f") && l.contains("larp.exe")).expect("the larp.exe call");
+    assert!(line.contains("config --get cache_dir"), "{line}");
+    assert!(line.contains("\"delims=\""), "the whole line is the path: {line}");
+}
+
+#[test]
 fn the_elevated_powershell_gets_the_cache_path_whole() {
     let lines: Vec<&str> = LAUNCHER.lines().map(str::trim).filter(|l| l.starts_with("powershell ")).collect();
     assert_eq!(lines.len(), 2, "the add and remove lines");

@@ -14,14 +14,13 @@ rem PIPELINES is shown with delayed expansion and read by PowerShell from its en
 rem pasted into a command line: a folder name with spaces, quotes or command characters stays one path.
 rem Ask larp.exe to resolve the same cache path, including junctions and fallback.
 set "CACHE="
-for /f "tokens=1,* delims=:" %%A in ('"%LARP_ROOT%\bin\larp.exe" config 2^>nul') do if /i "%%A"=="cache_dir   " set "CACHE=%%B"
+for /f "delims=" %%A in ('"%LARP_ROOT%\bin\larp.exe" config --get cache_dir 2^>nul') do set "CACHE=%%A"
 if not defined CACHE (
     echo ERROR: Could not resolve Larp's cache directory.
     echo Check that "%LARP_ROOT%\bin\larp.exe" exists and that the configured paths are valid.
     pause
     exit /b 1
 )
-set "CACHE=%CACHE:~1%"
 if /i "%CACHE:~0,8%"=="\\?\UNC\" set "CACHE=\\%CACHE:~8%"
 if /i "%CACHE:~0,4%"=="\\?\" set "CACHE=%CACHE:~4%"
 set "PIPELINES=%CACHE%\pipelines"
