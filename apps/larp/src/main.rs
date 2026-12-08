@@ -369,6 +369,8 @@ mod tests {
 
     #[test]
     fn run_hdr_flag_is_opt_in() {
+        // Parsing only: `main` turning the flag into `LARP_HDR=1` would need a
+        // test that edits the process environment, which other tests share.
         let enabled = Cli::try_parse_from(["larp", "run", "game_scarlett_master.exe", "--hdr"])
             .expect("--hdr should parse");
         assert!(matches!(enabled.command, Command::Run { hdr: true, .. }));
