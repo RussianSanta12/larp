@@ -3,18 +3,19 @@ setlocal
 title Larp - Optional: exclude the pipeline cache from Windows Defender (Run as Administrator)
 set "LARP_ROOT=%~dp0"
 if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
-rem game-dir.txt is UTF-8 (written by 1-Select-Game-Folder.bat): read it with code page 65001, then restore.
+rem game-dir.txt (written by 1-Select-Game-Folder.bat) and larp.exe's output are UTF-8: read both with
+rem code page 65001, then restore, so a non-ASCII game folder path is not mangled.
 set "LARP_OLD_CP="
 for /f "tokens=2 delims=:." %%c in ('chcp') do set /a "LARP_OLD_CP=%%c"
 chcp 65001 >nul
 if not defined LARP_GAME_DIR if exist "%LARP_ROOT%\game-dir.txt" set /p "LARP_GAME_DIR="<"%LARP_ROOT%\game-dir.txt"
-if defined LARP_OLD_CP chcp %LARP_OLD_CP% >nul
 set "LARP_GAME_DIR=%LARP_GAME_DIR:"=%"
 rem PIPELINES is shown with delayed expansion and read by PowerShell from its environment, never
 rem pasted into a command line: a folder name with spaces, quotes or command characters stays one path.
 rem Ask larp.exe to resolve the same cache path, including junctions and fallback.
 set "CACHE="
 for /f "delims=" %%A in ('"%LARP_ROOT%\bin\larp.exe" config --get cache_dir 2^>nul') do set "CACHE=%%A"
+if defined LARP_OLD_CP chcp %LARP_OLD_CP% >nul
 if not defined CACHE (
     echo ERROR: Could not resolve Larp's cache directory.
     echo Check that "%LARP_ROOT%\bin\larp.exe" exists and that the configured paths are valid.
