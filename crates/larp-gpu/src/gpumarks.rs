@@ -193,6 +193,14 @@ mod tests {
     use crate::host::pix_test_support::{MockListPixOp, mock_host_list};
     use std::ffi::OsStr;
 
+    /// What the range adds to every list, markers on or off: one `u64` and
+    /// one `u32`, 16 bytes with the padding, and no heap memory.
+    #[test]
+    fn a_list_carries_16_bytes_for_its_range() {
+        assert_eq!(std::mem::size_of::<super::Open>(), 16);
+        assert!(!std::mem::needs_drop::<super::Open>());
+    }
+
     #[test]
     fn text_is_null_terminated_utf16_under_its_phase() {
         let text = wide(Some("Shadows"), "draws");
