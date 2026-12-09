@@ -218,8 +218,6 @@ pub(crate) struct OnList {
     /// What the last mark was for (0: none since the reset).
     key: AtomicU64,
     marks: Mutex<Marks>,
-    /// The named range open on the list (`LARP_GPU_MARKERS`).
-    pub(crate) event: crate::gpumarks::Open,
 }
 
 impl OnList {
@@ -229,7 +227,6 @@ impl OnList {
 
     /// For a list taken into use again.
     pub(crate) fn reset(&self) {
-        self.event.reset();
         if !on() {
             return;
         }
@@ -315,7 +312,7 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     let zone = zones && list.zones.key.load(Ordering::Relaxed) != key;
-    let event = events && !list.zones.event.is(key);
+    let event = events && !crate::gpumarks::is(list, key);
     if !zone && !event {
         return;
     }

@@ -27,12 +27,14 @@
 //!
 //! The text is the event's legacy form (metadata 0: a null-terminated
 //! UTF-16 string), which every one of those tools reads and none needs
-//! `WinPixEventRuntime.dll` for. Nothing is recorded without the switch.
+//! `WinPixEventRuntime.dll` for. Nothing is recorded without the switch, and
+//! no list carries state for it: the open ranges are kept in a table of
+//! their own ([`OPEN`]), which only a run with the switch fills.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
 use windows::core::Interface;
 
@@ -91,27 +93,50 @@ fn begin(list: &ID3D12GraphicsCommandList, scope: Option<&str>, name: &str) {
     unsafe { list.BeginEvent(UNICODE, Some(text.as_ptr().cast()), bytes) };
 }
 
-/// The range open on a host list: the key of the mark that opened it (0:
-/// none) and the title's PIX depth on the list when it was opened. Kept
-/// with the list's marks ([`crate::cardzones::OnList`]).
-#[derive(Default)]
-pub(crate) struct Open {
-    key: AtomicU64,
-    depth: AtomicU32,
+/// The range open on a host list: the key of the mark that opened it
+/// (never 0) and the title's PIX depth on the list when it was opened.
+#[derive(Clone, Copy)]
+struct Open {
+    key: u64,
+    depth: u32,
 }
 
-impl Open {
-    /// Whether the range open now is the one for `key`.
-    #[inline(always)]
-    pub(crate) fn is(&self, key: u64) -> bool {
-        self.key.load(Ordering::Relaxed) == key
-    }
+/// The host lists with a range open, by the list's address, with the
+/// range. Kept here rather than on every list, so that a run without the
+/// markers carries no state for them on any list: only [`mark`] adds an
+/// entry, and it is reached only with [`on`].
+static OPEN: Mutex<Vec<(usize, Open)>> = Mutex::new(Vec::new());
 
-    /// For a list taken into use again: what was open went with its last
-    /// recording.
-    pub(crate) fn reset(&self) {
-        self.key.store(0, Ordering::Relaxed);
-        self.depth.store(0, Ordering::Relaxed);
+/// Whether [`mark`] ever added to [`OPEN`]: until then (every run without
+/// the markers) the list's close, reuse and the title's `EndEvent` look at
+/// nothing else.
+static USED: AtomicBool = AtomicBool::new(false);
+
+fn at(list: &HostList) -> usize {
+    std::ptr::from_ref(list) as usize
+}
+
+fn opened() -> std::sync::MutexGuard<'static, Vec<(usize, Open)>> {
+    OPEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes the range open on `list` out of [`OPEN`], if one is.
+fn take(open: &mut Vec<(usize, Open)>, list: usize) -> Option<Open> {
+    let i = open.iter().position(|&(l, _)| l == list)?;
+    Some(open.swap_remove(i).1)
+}
+
+/// Whether the range open on `list` now is the one for `key`.
+pub(crate) fn is(list: &HostList, key: u64) -> bool {
+    let at = at(list);
+    opened().iter().any(|&(l, o)| l == at && o.key == key)
+}
+
+/// For a list taken into use again: what was open went with its last
+/// recording.
+pub(crate) fn reset(list: &HostList) {
+    if USED.load(Ordering::Relaxed) {
+        take(&mut opened(), at(list));
     }
 }
 
@@ -120,27 +145,38 @@ impl Open {
 /// ours cannot be ended without ending the title's: then nothing is done,
 /// and the range open goes on.
 pub(crate) fn mark(list: &HostList, key: u64, scope: Option<&str>, name: &str) {
-    let open = &list.zones.event;
     let depth = list.title_pix_depth();
-    if open.key.load(Ordering::Relaxed) != 0 {
-        if open.depth.load(Ordering::Relaxed) != depth {
-            return;
+    let at = at(list);
+    let mut open = opened();
+    match open.iter_mut().find(|(l, _)| *l == at) {
+        Some((_, o)) => {
+            if o.depth != depth {
+                return;
+            }
+            // SAFETY: an open list whose innermost open event is ours.
+            unsafe { list.list.EndEvent() };
+            begin(&list.list, scope, name);
+            *o = Open { key, depth };
         }
-        // SAFETY: an open list whose innermost open event is ours.
-        unsafe { list.list.EndEvent() };
+        None => {
+            begin(&list.list, scope, name);
+            open.push((at, Open { key, depth }));
+            USED.store(true, Ordering::Relaxed);
+        }
     }
-    begin(&list.list, scope, name);
-    open.key.store(key, Ordering::Relaxed);
-    open.depth.store(depth, Ordering::Relaxed);
 }
 
 /// Before the title's `EndEvent` on `list` while `depth` of its events
 /// are open: if ours is open on top of the one ending, ours is ended
 /// first, so the title's ends its own.
 pub(crate) fn before_title_end(list: &HostList, depth: u32) {
-    let open = &list.zones.event;
-    if open.key.load(Ordering::Relaxed) != 0 && open.depth.load(Ordering::Relaxed) == depth {
-        open.key.store(0, Ordering::Relaxed);
+    if !USED.load(Ordering::Relaxed) {
+        return;
+    }
+    let at = at(list);
+    let mut open = opened();
+    if open.iter().any(|&(l, o)| l == at && o.depth == depth) {
+        take(&mut open, at);
         // SAFETY: an open list whose innermost open event is ours.
         unsafe { list.list.EndEvent() };
     }
@@ -150,8 +186,10 @@ pub(crate) fn before_title_end(list: &HostList, depth: u32) {
 /// (`HostList::close`, which ends ours on the way where it lies under
 /// one of them): closes the range open there.
 pub(crate) fn close(list: &HostList) {
-    let open = &list.zones.event;
-    if open.key.swap(0, Ordering::Relaxed) != 0 {
+    if !USED.load(Ordering::Relaxed) {
+        return;
+    }
+    if take(&mut opened(), at(list)).is_some() {
         // SAFETY: an open list; no event of the title's is open any more,
         // so the innermost open event is ours.
         unsafe { list.list.EndEvent() };
@@ -193,12 +231,21 @@ mod tests {
     use crate::host::pix_test_support::{MockListPixOp, mock_host_list};
     use std::ffi::OsStr;
 
-    /// What the range adds to every list, markers on or off: one `u64` and
-    /// one `u32`, 16 bytes with the padding, and no heap memory.
+    /// Without the markers no list carries anything for them: their state
+    /// is in [`super::OPEN`], and a list's entry goes at its close.
     #[test]
-    fn a_list_carries_16_bytes_for_its_range() {
-        assert_eq!(std::mem::size_of::<super::Open>(), 16);
-        assert!(!std::mem::needs_drop::<super::Open>());
+    fn a_range_leaves_no_state_on_or_after_its_list() {
+        let (list, log) = mock_host_list();
+        let at = super::at(&list);
+        let held = || super::opened().iter().filter(|&&(l, _)| l == at).count();
+        assert_eq!(held(), 0);
+        super::mark(&list, 3, None, "draws A");
+        super::mark(&list, 5, None, "draws B");
+        assert_eq!(held(), 1);
+        assert!(super::is(&list, 5) && !super::is(&list, 3));
+        list.close();
+        log.assert_no_failures();
+        assert_eq!(held(), 0);
     }
 
     #[test]
