@@ -1533,7 +1533,11 @@ fn listed() {
             queue(&p);
             queued += 1;
             LISTED_COUNT.fetch_add(1, Ordering::Relaxed);
-            if listed_blob_warm(super::manifest::expected(p.key()).as_deref(), super::blobs::on_disk) {
+            // Only counted when the skip was asked for: the count is read
+            // nowhere else, and each entry costs a file metadata call.
+            if skip_cached_startup_wait()
+                && listed_blob_warm(super::manifest::expected(p.key()).as_deref(), super::blobs::on_disk)
+            {
                 LISTED_WARM.fetch_add(1, Ordering::Relaxed);
             }
             // `LARP_QUAD_PREWARM=1`: also every pipeline that can take the
