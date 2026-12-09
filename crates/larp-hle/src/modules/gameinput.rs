@@ -59,24 +59,6 @@ pub fn stop_playstation_rumble() -> bool {
     }
 }
 
-/// Whether an XInput pad (an Xbox pad, or one a remapper shows as one) is in
-/// any of the four slots right now. An empty slot can take up to ~67 ms to
-/// answer.
-#[cfg(windows)]
-pub fn xinput_pad_present() -> bool {
-    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-    (0..4u32).any(|slot| {
-        let mut state = XINPUT_STATE::default();
-        // SAFETY: room for the state.
-        unsafe { XInputGetState(slot, &mut state) == 0 }
-    })
-}
-
-#[cfg(not(windows))]
-pub fn xinput_pad_present() -> bool {
-    false
-}
-
 /// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
 /// dynamic lightbar, and USB PadHaptics audio hooks, and registers a console
 /// control handler so Ctrl+C / console close releases active triggers cleanly.
